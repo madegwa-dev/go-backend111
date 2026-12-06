@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kenya FPL League Search</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #6b6b6b; --line: #e3e3e3;
+    --card: #f7f7f8; --accent: #37003c; --up: #1a8f3c; --down: #c62828;
+    --notice-bg: #fff4d6; --notice-fg: #6a4b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14141a; --fg: #ececf1; --muted: #9a9aa5; --line: #2b2b35;
+      --card: #1d1d26; --accent: #c9a0ff; --up: #4cd16f; --down: #ff6b6b;
+      --notice-bg: #3a3000; --notice-fg: #ffd966;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: .95rem; }
+  .controls { display: flex; gap: 8px; }
+  input, select {
+    font: inherit; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--card); color: var(--fg);
+  }
+  input { flex: 1; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #status { color: var(--muted); font-size: .85rem; margin: 8px 0 0; min-height: 1.2em; }
+  .notice { background: var(--notice-bg); color: var(--notice-fg); padding: 8px 12px; border-radius: 8px; font-size: .9rem; margin-top: 12px; }
+  .hint { color: var(--muted); padding: 16px 0; }
+  .table-wrap { overflow-x: auto; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+  .num { text-align: right; }
+  td a { color: var(--accent); text-decoration: none; }
+  td a:hover { text-decoration: underline; }
+  .up { color: var(--up); } .down { color: var(--down); } .same { color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kenya FPL League</h1>
+  <p class="sub">Search by manager name or team name. Results update as you type.</p>
+
+  <div class="controls">
+    <input id="q" type="search" placeholder="Start typing a name…" autocomplete="off" autofocus>
+    <select id="by">
+      <option value="any">Name or team</option>
+      <option value="player_name">Manager name</option>
+      <option value="entry_name">Team name</option>
+    </select>
+  </div>
+  <div id="status"></div>
+  <div id="notice" class="notice" hidden></div>
+  <p id="hint" class="hint">Type at least 2 characters to search.</p>
+
+  <div id="table-wrap" class="table-wrap" hidden>
+    <table>
+      <thead>
+        <tr>
+          <th class="num">Rank</th><th></th><th>Team</th><th>Manager</th>
+          <th class="num">GW</th><th class="num">Total</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+  const MIN_CHARS = 2;
+  const DEBOUNCE_MS = 300;
+  const LIMIT = 50;
+
+  const qEl = document.getElementById('q');
+  const byEl = document.getElementById('by');
+  const statusEl = document.getElementById('status');
+  const noticeEl = document.getElementById('notice');
+  const hintEl = document.getElementById('hint');
+  const wrapEl = document.getElementById('table-wrap');
+  const rowsEl = document.getElementById('rows');
+
+  let timer = null;
+  let controller = null; // lets us cancel an in-flight request when the user keeps typing
+
+  function showHint(text) {
+    hintEl.textContent = text;
+    hintEl.hidden = false;
+    wrapEl.hidden = true;
+  }
+
+  function cell(text, className) {
+    const td = document.createElement('td');
+    td.textContent = text; // textContent escapes everything, so names can't inject HTML
+    if (className) td.className = className;
+    return td;
+  }
+
+  function move(p) {
+    const diff = p.last_rank - p.rank;
+    if (diff > 0) return ['▲ ' + diff, 'up'];
+    if (diff < 0) return ['▼ ' + (-diff), 'down'];
+    return ['–', 'same'];
+  }
+
+  function render(data) {
+    const results = data.results || [];
+
+    noticeEl.hidden = data.complete;
+    if (!data.complete) {
+      noticeEl.textContent =
+        'Still loading league data (' + data.pages_loaded + ' pages so far). Results may be incomplete.';
+    }
+
+    if (results.length === 0) {
+      showHint('No players found.');
+      statusEl.textContent = '';
+      return;
+    }
+
+    rowsEl.replaceChildren();
+    for (const p of results) {
+      const tr = document.createElement('tr');
+      const [moveText, moveClass] = move(p);
+
+      tr.appendChild(cell(p.rank, 'num'));
+      tr.appendChild(cell(moveText, moveClass));
+
+      const teamTd = document.createElement('td');
+      const a = document.createElement('a');
+      a.href = 'https://fantasy.premierleague.com/entry/' + encodeURIComponent(p.entry) + '/history';
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = p.entry_name;
+      teamTd.appendChild(a);
+      tr.appendChild(teamTd);
+
+      tr.appendChild(cell(p.player_name));
+      tr.appendChild(cell(p.event_total, 'num'));
+      tr.appendChild(cell(p.total, 'num'));
+      rowsEl.appendChild(tr);
+    }
+
+    hintEl.hidden = true;
+    wrapEl.hidden = false;
+    statusEl.textContent = 'Showing ' + results.length + ' of ' + data.total_matches + ' matches';
+  }
+
+  async function search() {
+    const q = qEl.value.trim();
+
+    if (controller) controller.abort();
+
+    if ([...q].length < MIN_CHARS) {
+      noticeEl.hidden = true;
+      statusEl.textContent = '';
+      showHint('Type at least ' + MIN_CHARS + ' characters to search.');
+      return;
+    }
+
+    // build the query string for the Go API
+    const params = new URLSearchParams({ limit: LIMIT });
+    const by = byEl.value;
+    if (by === 'entry_name' || by === 'any') params.set('entry_name', q);
+    if (by === 'player_name' || by === 'any') params.set('player_name', q);
+
+    controller = new AbortController();
+    statusEl.textContent = 'Searching…';
+
+    try {
+      const res = await fetch('/player?' + params, { signal: controller.signal });
+      if (!res.ok) throw new Error('Server returned ' + res.status);
+      render(await res.json());
+    } catch (err) {
+      if (err.name === 'AbortError') return; // a newer search replaced this one
+      statusEl.textContent = '';
+      showHint('Something went wrong: ' + err.message);
+    }
+  }
+
+  function scheduleSearch() {
+    clearTimeout(timer);
+    timer = setTimeout(search, DEBOUNCE_MS);
+  }
+
+  qEl.addEventListener('input', scheduleSearch);
+  byEl.addEventListener('change', search);
+</script>
+</body>
+</html>

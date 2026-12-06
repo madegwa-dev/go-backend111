@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ const (
 	workers      = 20               // concurrent HTTP requests per batch (lower this if you get 429s)
 	maxRetries   = 3                // retries per page
 	refreshEvery = 10 * time.Minute // how often to rebuild the data after a full load
+
 )
 
 // Player is one row of the standings.
@@ -224,10 +226,53 @@ func refreshLoop() {
 	}
 }
 
-// ---- HTTP handler ----
+// ---- searching (shared by the JSON API and the web page) ----
+
+type searchResult struct {
+	Matches     []Player
+	Total       int
+	Complete    bool
+	PagesLoaded int
+	PagesFailed int
+}
+
+// search expects already-lowercased terms. Either term may be empty.
+func search(entry, player string, limit int) searchResult {
+	s := current.Load()
+
+	s.mu.RLock()
+	matches := []Player{}
+	for _, p := range s.players {
+		if entry != "" && strings.Contains(p.entryLower, entry) {
+			matches = append(matches, p)
+			continue
+		}
+		if player != "" && strings.Contains(p.playerLower, player) {
+			matches = append(matches, p)
+		}
+	}
+	res := searchResult{
+		Complete:    s.complete,
+		PagesLoaded: s.pagesLoaded,
+		PagesFailed: s.pagesFailed,
+	}
+	s.mu.RUnlock()
+
+	// pages arrive out of order, so sort by rank before returning
+	sort.Slice(matches, func(i, j int) bool { return matches[i].Rank < matches[j].Rank })
+
+	res.Total = len(matches)
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	res.Matches = matches
+	return res
+}
+
+// ---- JSON API ----
 
 type searchResponse struct {
-	Complete     bool     `json:"complete"`      // false = still loading, results may be partial
+	Complete     bool     `json:"complete"` // false = still loading, results may be partial
 	PagesLoaded  int      `json:"pages_loaded"`
 	PagesFailed  int      `json:"pages_failed"`
 	TotalMatches int      `json:"total_matches"`
@@ -254,35 +299,14 @@ func playerHandler(w http.ResponseWriter, r *http.Request) {
 		limit = min(l, 500)
 	}
 
-	s := current.Load()
-	s.mu.RLock()
-	matches := []Player{}
-	for _, p := range s.players {
-		if entryName != "" && strings.Contains(p.entryLower, entryName) {
-			matches = append(matches, p)
-			continue
-		}
-		if playerName != "" && strings.Contains(p.playerLower, playerName) {
-			matches = append(matches, p)
-		}
-	}
-	resp := searchResponse{
-		Complete:    s.complete,
-		PagesLoaded: s.pagesLoaded,
-		PagesFailed: s.pagesFailed,
-	}
-	s.mu.RUnlock()
-
-	// pages arrive out of order, so sort by rank before returning
-	sort.Slice(matches, func(i, j int) bool { return matches[i].Rank < matches[j].Rank })
-
-	resp.TotalMatches = len(matches)
-	if len(matches) > limit {
-		matches = matches[:limit]
-	}
-	resp.Results = matches
-
-	writeJSON(w, http.StatusOK, resp)
+	res := search(entryName, playerName, limit)
+	writeJSON(w, http.StatusOK, searchResponse{
+		Complete:     res.Complete,
+		PagesLoaded:  res.PagesLoaded,
+		PagesFailed:  res.PagesFailed,
+		TotalMatches: res.Total,
+		Results:      res.Matches,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
@@ -291,10 +315,25 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// ---- frontend (index.html lives next to main.go and is embedded at build time) ----
+
+//go:embed index.html
+var indexHTML []byte
+
+func indexHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(indexHTML)
+}
+
 func main() {
 	current.Store(&store{})
 	go refreshLoop() // load in the background so the server starts instantly
 
+	http.HandleFunc("/", indexHandler)
 	http.HandleFunc("/player", playerHandler)
 
 	addr := ":8080"
