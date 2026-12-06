@@ -14,7 +14,7 @@ const (
 	leagueID    = 131 // the "Kenya" classic league, so everyone in it is a Kenyan player
 	standingURL = "https://fantasy.premierleague.com/api/leagues-classic/%d/standings/?page_standings=%d"
 	cacheTTL    = 5 * time.Minute
-	maxPages    = 20000000000 // safety cap so we never loop forever
+	maxPages    = 7650 // safety cap so we never loop forever
 )
 
 // Player is one row of the standings.
